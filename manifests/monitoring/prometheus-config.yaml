@@ -1,0 +1,101 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+      external_labels:
+        cluster: 'failover-simulation'
+
+    rule_files:
+      - /etc/prometheus/rules/*.yml
+
+    scrape_configs:
+      # SG Region application metrics
+      - job_name: 'app-sg'
+        static_configs:
+          - targets: ['app.region-sg.svc.cluster.local:8080']
+            labels:
+              region: 'sg'
+        metrics_path: /metrics
+        scrape_interval: 5s
+
+      # US Region application metrics
+      - job_name: 'app-us'
+        static_configs:
+          - targets: ['app.region-us.svc.cluster.local:8080']
+            labels:
+              region: 'us'
+        metrics_path: /metrics
+        scrape_interval: 5s
+
+      # Redis SG
+      - job_name: 'redis-sg'
+        static_configs:
+          - targets: ['redis.region-sg.svc.cluster.local:6379']
+            labels:
+              region: 'sg'
+
+      # Redis US
+      - job_name: 'redis-us'
+        static_configs:
+          - targets: ['redis.region-us.svc.cluster.local:6379']
+            labels:
+              region: 'us'
+
+      # Prometheus self-monitoring
+      - job_name: 'prometheus'
+        static_configs:
+          - targets: ['localhost:9090']
+
+  alerts.yml: |
+    groups:
+      - name: region-health
+        rules:
+          - alert: RegionDown
+            expr: up{job=~"app-.*"} == 0
+            for: 30s
+            labels:
+              severity: critical
+            annotations:
+              summary: "Region {{ $labels.region }} is DOWN"
+              description: "Application in region {{ $labels.region }} has been unreachable for 30s"
+
+          - alert: HighErrorRate
+            expr: |
+              sum(rate(app_requests_total{status=~"5.."}[2m])) by (region)
+              / sum(rate(app_requests_total[2m])) by (region) > 0.05
+            for: 1m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High error rate in region {{ $labels.region }}"
+              description: "Error rate above 5% for region {{ $labels.region }}"
+
+          - alert: RedisDown
+            expr: app_redis_healthy == 0
+            for: 15s
+            labels:
+              severity: critical
+            annotations:
+              summary: "Redis unhealthy in region {{ $labels.region }}"
+
+          - alert: HighLatency
+            expr: |
+              app_request_duration_seconds_sum / app_request_duration_seconds_count > 1
+            for: 1m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High request latency in region {{ $labels.region }}"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    purpose: observability

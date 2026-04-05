@@ -1,0 +1,146 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: global-lb
+  labels:
+    purpose: traffic-routing
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-config
+  namespace: global-lb
+data:
+  nginx.conf: |
+    worker_processes auto;
+    error_log /var/log/nginx/error.log warn;
+    pid /tmp/nginx.pid;
+
+    events {
+        worker_connections 1024;
+    }
+
+    http {
+        log_format main '$remote_addr - [$time_local] "$request" '
+                        '$status $body_bytes_sent '
+                        'upstream=$upstream_addr '
+                        'response_time=$upstream_response_time';
+        access_log /var/log/nginx/access.log main;
+
+        # Health check shared memory
+        # upstream_health_check is simulated via max_fails/fail_timeout
+
+        # Strategy: Weighted routing with health-aware failover
+        # Adjust weights to simulate different routing strategies:
+        #   - Active-Active:  sg weight=5, us weight=5
+        #   - Active-Passive: sg weight=10, us weight=0 (backup)
+        #   - Geographic:     sg weight=8, us weight=2
+
+        upstream app_backends {
+            # Active-passive configuration (SG primary, US standby)
+            server app.region-sg.svc.cluster.local:8080 weight=10 max_fails=3 fail_timeout=10s;
+            server app.region-us.svc.cluster.local:8080 backup;
+        }
+
+        upstream app_backends_active_active {
+            # Active-active configuration (equal weight)
+            server app.region-sg.svc.cluster.local:8080 weight=5 max_fails=3 fail_timeout=10s;
+            server app.region-us.svc.cluster.local:8080 weight=5 max_fails=3 fail_timeout=10s;
+        }
+
+        server {
+            listen 8080;
+            server_name _;
+
+            # Default: active-passive routing
+            location / {
+                proxy_pass http://app_backends;
+                proxy_connect_timeout 3s;
+                proxy_read_timeout 5s;
+                proxy_next_upstream error timeout http_502 http_503 http_504;
+                proxy_next_upstream_tries 2;
+
+                # Pass region info downstream
+                proxy_set_header X-Forwarded-For $remote_addr;
+                proxy_set_header X-Request-ID $request_id;
+
+                # Add routing metadata to response
+                add_header X-Routed-By "global-lb";
+                add_header X-Upstream $upstream_addr;
+            }
+
+            # Active-active endpoint for comparison testing
+            location /aa/ {
+                rewrite ^/aa/(.*)$ /$1 break;
+                proxy_pass http://app_backends_active_active;
+                proxy_connect_timeout 3s;
+                proxy_read_timeout 5s;
+                proxy_next_upstream error timeout http_502 http_503 http_504;
+                proxy_next_upstream_tries 2;
+
+                add_header X-Routed-By "global-lb-active-active";
+                add_header X-Upstream $upstream_addr;
+            }
+
+            # Health check endpoint for the LB itself
+            location /lb-health {
+                return 200 '{"status":"healthy","mode":"active-passive"}';
+                add_header Content-Type application/json;
+            }
+
+            # Prometheus metrics stub
+            location /lb-metrics {
+                stub_status on;
+            }
+        }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: global-lb
+  namespace: global-lb
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: global-lb
+  template:
+    metadata:
+      labels:
+        app: global-lb
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.25-alpine
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - name: config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+      volumes:
+        - name: config
+          configMap:
+            name: nginx-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: global-lb
+  namespace: global-lb
+spec:
+  type: NodePort
+  ports:
+    - port: 8080
+      targetPort: 8080
+      nodePort: 30080
+  selector:
+    app: global-lb

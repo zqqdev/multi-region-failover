@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+  namespace: region-sg
+  labels:
+    app: multi-region-demo
+    region: sg
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app: multi-region-demo
+    region: sg
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app-nodeport
+  namespace: region-sg
+  labels:
+    app: multi-region-demo
+    region: sg
+spec:
+  type: NodePort
+  ports:
+    - port: 8080
+      targetPort: http
+      nodePort: 30081
+      protocol: TCP
+      name: http
+  selector:
+    app: multi-region-demo
+    region: sg
